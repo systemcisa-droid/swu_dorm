@@ -29,6 +29,11 @@ const List<Color> _kPathPalette = [
   Colors.teal,
 ];
 
+// 참가자 자리(열 순서)에 따라 고정 배정되는 동물. 참가자가 6명을 넘으면 돌려가며 재사용한다.
+const List<String> _kAnimalEmojis = ['🐰', '🐯', '🐼', '🐷', '🐵', '🦁', '🐸', '🐮', '🦊', '🐻', '🐶', '🐱'];
+
+String _animalFor(int index) => _kAnimalEmojis[index % _kAnimalEmojis.length];
+
 class LadderGameScreen extends StatefulWidget {
   const LadderGameScreen({super.key});
 
@@ -324,13 +329,14 @@ class _LadderGameScreenState extends State<LadderGameScreen> with TickerProvider
                     },
                     progress: _progress,
                     pathColors: _pathColors,
+                    animalFor: _animalFor,
                   ),
                 );
               },
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 20),
         _buildLabelRow(n, (i) => _resultCtrls[i].text, isTop: false),
         Padding(
           padding: const EdgeInsets.all(16),
@@ -364,6 +370,7 @@ class _LadderGameScreenState extends State<LadderGameScreen> with TickerProvider
               child: Builder(builder: (context) {
                 final revealedBy = isTop ? (_controllers.containsKey(i) ? i : null) : revealedForResultIndex(i);
                 final color = revealedBy != null ? _pathColors[revealedBy] : null;
+                final animal = isTop ? _animalFor(i) : null;
                 return Container(
                   margin: const EdgeInsets.symmetric(horizontal: 3),
                   padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
@@ -372,16 +379,25 @@ class _LadderGameScreenState extends State<LadderGameScreen> with TickerProvider
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: color ?? Colors.grey.shade300),
                   ),
-                  child: Text(
-                    textOf(i),
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.bold,
-                      color: color ?? Colors.black87,
-                    ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (animal != null) ...[
+                        Text(animal, style: const TextStyle(fontSize: 18)),
+                        const SizedBox(height: 2),
+                      ],
+                      Text(
+                        textOf(i),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                          color: color ?? Colors.black87,
+                        ),
+                      ),
+                    ],
                   ),
                 );
               }),
@@ -401,6 +417,7 @@ class _LadderPainter extends CustomPainter {
   /// 참가자별 진행도(0~1). 1이면 끝까지 그려진 상태.
   final Map<int, double> progress;
   final Map<int, Color> pathColors;
+  final String Function(int) animalFor;
 
   _LadderPainter({
     required this.n,
@@ -409,6 +426,7 @@ class _LadderPainter extends CustomPainter {
     required this.animatedPaths,
     required this.progress,
     required this.pathColors,
+    required this.animalFor,
   });
 
   @override
@@ -464,6 +482,8 @@ class _LadderPainter extends CustomPainter {
           paint,
         );
       }
+      // 현재 진행도까지 그려진 선의 끝(=동물이 내려가고 있는 지점)을 계산한다.
+      Offset headPoint;
       if (fullCount < totalSegments && frac > 0) {
         final a = pts[fullCount];
         final b = pts[fullCount + 1];
@@ -473,7 +493,21 @@ class _LadderPainter extends CustomPainter {
           Offset(px(mid.dx), py(mid.dy)),
           paint,
         );
+        headPoint = Offset(px(mid.dx), py(mid.dy));
+      } else {
+        final p = pts[fullCount.clamp(0, pts.length - 1)];
+        headPoint = Offset(px(p.dx), py(p.dy));
       }
+
+      // 경로를 따라 내려가는 동물 아이콘을 머리 위치에 그린다(배경 없이 이모지만).
+      final tp = TextPainter(
+        text: TextSpan(
+          text: animalFor(entry.key),
+          style: TextStyle(fontSize: colWidth * 0.5),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, headPoint - Offset(tp.width / 2, tp.height / 2));
     }
   }
 

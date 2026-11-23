@@ -41,13 +41,13 @@ class ProfileStrings {
   String get studentIdInputLabel => _t('학번 입력', 'Enter Student ID');
   String get studentIdHint => _t('학번 10자리', '10-digit student ID');
   String get studentIdLockedNotice =>
-      _t('학번은 한 번 등록하면 이후 수정 및 삭제할 수 없습니다.', 'Once registered, the student ID cannot be edited or deleted.');
+      _t('학번은 한 번 등록하면 이후 수정 할 수 없습니다. 수정 필요시 행정실 문의 해주세요', 'Once registered, your student ID number cannot be modified. Please contact the administrative office if any changes are required.');
   String get studentIdInvalidFormat =>
       _t('학번은 숫자 10자리로 입력해주세요.', 'Student ID must be exactly 10 digits.');
   String get studentIdConfirmTitle => _t('학번 등록 확인', 'Confirm Student ID');
   String studentIdConfirmBody(String studentId) => _t(
-      '학번을 "$studentId"(으)로 등록합니다.\n등록 후에는 수정 및 삭제가 불가능합니다. 계속하시겠습니까?',
-      'Register student ID as "$studentId"?\nOnce registered, it cannot be edited or deleted. Continue?');
+      '학번을 "$studentId"(으)로 등록합니다.\n등록 후에는 수정이 불가능합니다. 계속하시겠습니까?',
+      'Register student ID as "$studentId"?\nOnce registered, it cannot be edited. Continue?');
   String get studentIdRegistered => _t('학번이 등록되었습니다', 'Student ID registered');
   String get next => _t('다음', 'Next');
   String get register => _t('등록', 'Register');

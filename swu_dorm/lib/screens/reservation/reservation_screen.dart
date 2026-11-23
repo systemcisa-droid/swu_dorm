@@ -420,16 +420,14 @@ class _ReservationScreenState extends State<ReservationScreen> {
               return ChoiceChip(
                 label: Text(room.label),
                 selected: selected,
-                onSelected: _myReservation != null
-                    ? null
-                    : (v) {
-                        if (!v) return;
-                        setState(() {
-                          _selectedRoom = room;
-                          _rangeStart = null;
-                          _rangeEnd = null;
-                        });
-                      },
+                onSelected: (v) {
+                  if (!v) return;
+                  setState(() {
+                    _selectedRoom = room;
+                    _rangeStart = null;
+                    _rangeEnd = null;
+                  });
+                },
               );
             }).toList(),
           ),

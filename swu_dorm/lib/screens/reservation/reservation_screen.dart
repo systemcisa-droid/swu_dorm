@@ -50,6 +50,13 @@ bool _isRuleBlockedSlot(String roomId, int slotIndex, DateTime date) {
       slotIndex <= _kBlockedEndSlot;
 }
 
+// 학기중(1/2학기)에는 거주 건물과 무관하게 모든 학생이 샬롬하우스·국제생활관
+// 세미나실을 함께 예약할 수 있고, 방학중(여름/겨울방학)에는 기존처럼 거주 건물
+// 기준으로만 예약할 수 있다. termId 규칙은 관리프로그램의 학기 생성 로직과 동일
+// (예: '2026-1', '2026-summer', '2026-2', '2026-winter').
+bool _isVacationTerm(String termId) =>
+    termId.endsWith('-summer') || termId.endsWith('-winter');
+
 class ReservationScreen extends StatefulWidget {
   const ReservationScreen({super.key});
 
@@ -99,7 +106,10 @@ class _ReservationScreenState extends State<ReservationScreen> {
         return;
       }
 
-      _rooms = dormBuilding.startsWith('국제생활관') ? _kGlobalRooms : _kShalomRooms;
+      final isVacationTerm = _isVacationTerm(TermService.instance.currentTermId);
+      _rooms = isVacationTerm
+          ? (dormBuilding.startsWith('국제생활관') ? _kGlobalRooms : _kShalomRooms)
+          : [..._kShalomRooms, ..._kGlobalRooms];
       _selectedRoom ??= _rooms.first;
 
       final today = _dateFormat.format(DateTime.now());
@@ -271,6 +281,7 @@ class _ReservationScreenState extends State<ReservationScreen> {
         'userId': user.uid,
         'userName': user.name,
         'roomNumber': user.roomNumber,
+        'dormBuilding': user.dormBuilding,
         'createdAt': Timestamp.now(),
       });
 

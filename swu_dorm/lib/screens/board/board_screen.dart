@@ -23,11 +23,19 @@ class BoardScreen extends StatefulWidget {
 class _BoardScreenState extends State<BoardScreen> {
   final _firestore = FirebaseFirestore.instance;
   String? _selectedCategory; // null = 전체
+  final _searchController = TextEditingController();
+  String _searchQuery = '';
 
   static const List<Map<String, dynamic>> _categories = [
     {'value': null, 'label': '전체', 'color': Colors.grey},
     ...kBoardCategories,
   ];
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +90,32 @@ class _BoardScreenState extends State<BoardScreen> {
               },
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) => setState(() => _searchQuery = v),
+              decoration: InputDecoration(
+                hintText: s.searchHint,
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: _searchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                      ),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: Colors.grey.shade300),
+                ),
+              ),
+            ),
+          ),
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
               stream: _firestore
@@ -118,6 +152,16 @@ class _BoardScreenState extends State<BoardScreen> {
                   posts = posts.where((p) => p.category == _selectedCategory).toList();
                 }
 
+                // 검색 클라이언트 필터 (제목 또는 내용)
+                final query = _searchQuery.trim().toLowerCase();
+                if (query.isNotEmpty) {
+                  posts = posts
+                      .where((p) =>
+                          p.title.toLowerCase().contains(query) ||
+                          p.content.toLowerCase().contains(query))
+                      .toList();
+                }
+
                 if (posts.isEmpty) {
                   return Center(
                     child: Column(
@@ -126,9 +170,11 @@ class _BoardScreenState extends State<BoardScreen> {
                         Icon(Icons.forum_outlined, size: 64, color: Colors.grey[400]),
                         const SizedBox(height: 16),
                         Text(
-                          _selectedCategory != null
-                              ? s.noPostsInCategory(s.categoryLabel(boardCategoryKoLabel(_selectedCategory!)))
-                              : s.noPostsYet,
+                          query.isNotEmpty
+                              ? s.noSearchResults(_searchQuery.trim())
+                              : _selectedCategory != null
+                                  ? s.noPostsInCategory(s.categoryLabel(boardCategoryKoLabel(_selectedCategory!)))
+                                  : s.noPostsYet,
                           style: TextStyle(fontSize: 16, color: Colors.grey[600]),
                         ),
                       ],

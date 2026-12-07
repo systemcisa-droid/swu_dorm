@@ -13,6 +13,9 @@ class BoardStrings {
   String get noPostsYet => _t('아직 게시글이 없습니다', 'No posts yet');
   String noPostsInCategory(String category) =>
       _t("'$category' 게시글이 없습니다", "No posts in '$category'");
+  String get searchHint => _t('제목 또는 내용으로 검색', 'Search by title or content');
+  String noSearchResults(String query) =>
+      _t("'$query' 검색 결과가 없습니다", "No results for '$query'");
   String get nicknameNotice =>
       _t('게시판은 별명으로 운영됩니다. ',
           'The board is operated using nicknames.');

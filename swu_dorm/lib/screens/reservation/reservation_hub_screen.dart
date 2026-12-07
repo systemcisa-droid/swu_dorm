@@ -4,9 +4,11 @@ import '../../providers/locale_provider.dart';
 import '../../utils/reservation_strings.dart';
 import '../../utils/share_room_strings.dart';
 import '../../utils/ladder_strings.dart';
+import '../../utils/swu_subscription_strings.dart';
 import 'reservation_screen.dart';
 import 'share_room_screen.dart';
 import 'ladder_game_screen.dart';
+import 'swu_subscription_screen.dart';
 
 /// '예약' 메뉴를 누르면 가장 먼저 뜨는 화면. 세미나실 예약과 나눔방 중
 /// 하나를 선택하면 각각의 화면으로 이동한다.
@@ -19,6 +21,7 @@ class ReservationHubScreen extends StatelessWidget {
     final s = ReservationStrings(isEnglish);
     final shareS = ShareRoomStrings(isEnglish);
     final ladderS = LadderStrings(isEnglish);
+    final subS = SwuSubscriptionStrings(isEnglish);
     return Scaffold(
       appBar: AppBar(title: Text(s.hubTitle)),
       body: Padding(
@@ -55,6 +58,17 @@ class ReservationHubScreen extends StatelessWidget {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (context) => const LadderGameScreen()),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _HubCard(
+              icon: Icons.subscriptions_outlined,
+              iconColor: Colors.purple,
+              title: subS.title,
+              subtitle: subS.hubSubtitle,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const SwuSubscriptionScreen()),
               ),
             ),
           ],

@@ -33,6 +33,8 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
   int _viewMode = 0; // 0: 스케줄, 1: 내역, 2: 안내
   /// 퇴사확인 서명 제출 여부 (퇴사청소 신청의 선행 조건)
   bool _hasMoveOutSignature = false;
+  /// 같은 호실에서 이미 확정된 퇴사청소 검사 스케줄 ID (UI에 신청 가능 여부를 반영하기 위함)
+  Set<String> _roomLockedMoveOutScheduleIds = {};
 
   @override
   void initState() {
@@ -172,6 +174,34 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
     return '$dormBuilding $building $floorStr';
   }
 
+  /// 퇴사청소 검사: 호실 유형별로 허용되는 "서로 다른 스케줄(타임)" 개수.
+  /// 샬롬하우스 4인실만 2개, 그 외(샬롬하우스 2인실/국제생활관 등)는 1개.
+  int _moveOutRoomSlotLimit(dynamic user) {
+    final capacity = user.roomCapacity as String?;
+    return capacity == '4인실' ? 2 : 1;
+  }
+
+  /// 같은 호실에서 이미 확정(신청/진행/완료)된 퇴사청소 검사 스케줄 ID 집합을 반환한다.
+  /// [excludeRequestId]로 지정한 신청(보통 "스케줄 변경" 중인 본인의 기존 신청)은 제외한다.
+  /// 재검사(isRecheck) 신청은 층장이 별도로 부여하는 것이라 집계에서 제외한다.
+  Future<Set<String>> _lockedMoveOutScheduleIds({
+    required String roomNumber,
+    required String? dormBuilding,
+    String? excludeRequestId,
+  }) async {
+    final snap = await TermService.instance.term('cleaning_requests')
+        .where('roomNumber', isEqualTo: roomNumber)
+        .where('dormBuilding', isEqualTo: dormBuilding)
+        .where('inspectionType', isEqualTo: 'move_out')
+        .where('status', whereIn: ['pending', 'in_progress', 'completed'])
+        .get();
+    return snap.docs
+        .where((d) => d.id != excludeRequestId && d.data()['isRecheck'] != true)
+        .map((d) => d.data()['scheduleId'] as String?)
+        .whereType<String>()
+        .toSet();
+  }
+
   Future<void> _loadData() async {
     if (!mounted) return;
     setState(() {
@@ -233,10 +263,20 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
         });
       }
 
+      // 퇴사청소 검사: 같은 호실에서 이미 확정된 스케줄을 조회해 UI에 반영한다.
+      Set<String> roomLockedMoveOutScheduleIds = {};
+      if (user != null) {
+        roomLockedMoveOutScheduleIds = await _lockedMoveOutScheduleIds(
+          roomNumber: user.roomNumber,
+          dormBuilding: user.dormBuilding,
+        );
+      }
+
       if (!mounted) return;
       setState(() {
         _schedules = scheduleList;
         _requests = requestList;
+        _roomLockedMoveOutScheduleIds = roomLockedMoveOutScheduleIds;
         _isLoading = false;
       });
     } catch (e) {
@@ -381,10 +421,15 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
           for (final r in _requests)
             if (r['scheduleId'] is String) r['scheduleId'] as String,
         };
+        final moveOutSlotLimit = user != null ? _moveOutRoomSlotLimit(user) : 1;
         for (int i = 0; i < _schedules.length; i++) {
           final sid = _schedules[i]['_id'] as String;
           final isMySchedule = myScheduleIds.contains(sid);
-          items.add(_buildScheduleItem(_schedules[i], user, strs, hasPending: hasPending, isMySchedule: isMySchedule));
+          items.add(_buildScheduleItem(_schedules[i], user, strs,
+              hasPending: hasPending,
+              isMySchedule: isMySchedule,
+              roomLockedMoveOutScheduleIds: _roomLockedMoveOutScheduleIds,
+              moveOutSlotLimit: moveOutSlotLimit));
         }
       }
     } else if (_viewMode == 1) {
@@ -436,7 +481,8 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
     );
   }
 
-  Widget _buildScheduleItem(Map<String, dynamic> data, dynamic user, CleaningInspectionStrings strs, {bool hasPending = false, bool isMySchedule = false}) {
+  Widget _buildScheduleItem(Map<String, dynamic> data, dynamic user, CleaningInspectionStrings strs,
+      {bool hasPending = false, bool isMySchedule = false, Set<String> roomLockedMoveOutScheduleIds = const {}, int moveOutSlotLimit = 1}) {
     final id = data['_id'] as String;
     final dateVal = data['date'];
     final date = (dateVal is Timestamp) ? dateVal.toDate() : DateTime.now();
@@ -454,10 +500,19 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
     final isDeadlinePassed = deadline != null && now.isAfter(deadline);
     // adminOnly 일정은 목록에는 보이지만 학생이 직접 신청할 수 없다(대리 신청 전용).
     final isAdminOnly = data['adminOnly'] == true;
-    final isOpen = status == 'open' && curCount < maxCap && !hasPending && !isNotStarted && !isDeadlinePassed && !isMySchedule && !isAdminOnly;
     final isMoveOut = (data['inspectionType'] as String?) == 'move_out';
     final typeColor = isMoveOut ? Colors.orange : Colors.cyan;
     final typeLabel = isMoveOut ? strs.moveOutInspectionShort : strs.monthlyInspectionShort;
+
+    // 퇴사청소 검사: 호실의 확정 타임 수가 한도에 도달했는데 이 스케줄이 그 확정된 타임이 아니면
+    // 룸메이트가 이미 다른 타임을 선택해 이 호실은 더 이상 이 스케줄을 고를 수 없는 상태다.
+    final isRoommateLocked = isMoveOut &&
+        !isMySchedule &&
+        roomLockedMoveOutScheduleIds.length >= moveOutSlotLimit &&
+        !roomLockedMoveOutScheduleIds.contains(id);
+
+    final isOpen = status == 'open' && curCount < maxCap && !hasPending && !isNotStarted &&
+        !isDeadlinePassed && !isMySchedule && !isAdminOnly && !isRoommateLocked;
 
     final String buttonText;
     if (isMySchedule) {
@@ -465,6 +520,8 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
     } else if (isAdminOnly) {
       // 대리 신청 전용 일정 — 목록에는 보이되 직접 신청은 불가
       buttonText = strs.statusAdminOnly;
+    } else if (isRoommateLocked) {
+      buttonText = strs.statusRoommateLocked;
     } else if (isNotStarted) {
       buttonText = strs.statusScheduled;
     } else if (isDeadlinePassed) {
@@ -646,6 +703,30 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
                                 child: Text(
                                   data['cleaningNote'] as String,
                                   style: TextStyle(fontSize: 11, color: typeColor.shade800),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (isRoommateLocked) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: Colors.grey.shade300),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.info_outline, size: 12, color: Colors.grey.shade600),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  strs.roommateScheduleSelectedNote,
+                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                                 ),
                               ),
                             ],
@@ -1008,6 +1089,7 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
   Future<void> _changeRequest(Map<String, dynamic> oldRequest, Map<String, dynamic> newSchedule) async {
     final strs = CleaningInspectionStrings(
         Provider.of<LocaleProvider>(context, listen: false).isEnglish);
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
     try {
       final deadlineVal = newSchedule['applicationDeadline'];
       final deadline = (deadlineVal is Timestamp) ? deadlineVal.toDate() : null;
@@ -1043,6 +1125,26 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
       final oldRequestId = oldRequest['_id'] as String;
       final oldScheduleId = oldRequest['scheduleId'] as String?;
       final newScheduleId = newSchedule['_id'] as String;
+
+      // 퇴사청소 검사는 호실 기준으로 이미 확정된 스케줄(들)로만 변경할 수 있다.
+      // (본인의 기존 신청은 "확정된 스케줄" 집계에서 제외 — 자기 자신의 일정을 바꾸는 것이므로)
+      final newInspectionType = (newSchedule['inspectionType'] as String?) ?? widget.inspectionType;
+      if (newInspectionType == 'move_out' && user != null) {
+        final lockedScheduleIds = await _lockedMoveOutScheduleIds(
+          roomNumber: (oldRequest['roomNumber'] as String?) ?? user.roomNumber,
+          dormBuilding: oldRequest['dormBuilding'] as String?,
+          excludeRequestId: oldRequestId,
+        );
+        final slotLimit = _moveOutRoomSlotLimit(user);
+        if (lockedScheduleIds.length >= slotLimit && !lockedScheduleIds.contains(newScheduleId)) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(strs.moveOutRoomScheduleLocked), backgroundColor: Colors.orange),
+            );
+          }
+          return;
+        }
+      }
 
       final dateVal = newSchedule['date'];
       final scheduleDate = (dateVal is Timestamp) ? dateVal.toDate() : DateTime.now();
@@ -1468,6 +1570,27 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(strs.roomAlreadyPending), backgroundColor: Colors.orange),
+            );
+          }
+          return;
+        }
+      }
+
+      // 퇴사청소 검사는 호실 기준으로 "서로 다른 스케줄(타임)"을 몇 개까지 쓸 수 있는지만 제한한다.
+      // 샬롬하우스/국제생활관 2인실(및 그 외 호실)은 1타임, 샬롬하우스 4인실은 2타임까지.
+      // 신청 인원 수 자체는 제한하지 않는다 — 룸메이트 누구든 신청할 수 있되,
+      // 호실에서 이미 확정된 타임 수가 한도에 도달하면 그 이후로는 그 확정된 타임(들) 중에서만 고를 수 있다.
+      // 재검사(isRecheck) 신청은 층장이 별도로 부여하는 것이라 이 한도에서 제외한다.
+      if (scheduleInspectionType == 'move_out') {
+        final lockedScheduleIds = await _lockedMoveOutScheduleIds(
+          roomNumber: user.roomNumber,
+          dormBuilding: user.dormBuilding,
+        );
+        final slotLimit = _moveOutRoomSlotLimit(user);
+        if (lockedScheduleIds.length >= slotLimit && !lockedScheduleIds.contains(scheduleId)) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(strs.moveOutRoomScheduleLocked), backgroundColor: Colors.orange),
             );
           }
           return;

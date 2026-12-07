@@ -16,6 +16,12 @@ service cloud.firestore {
              get(/databases/$(database)/documents/admin/$(request.auth.uid)).data.role in ['admin', 'admin_m'];
     }
 
+    // 구독앱(swu_dorm_s) 제휴 업체 직원 계정 확인 (vendorId 예: 'quiznos')
+    function isVendor(vendorId) {
+      return isSignedIn() &&
+             get(/databases/$(database)/documents/subscribe/$(request.auth.uid)).data.vendorId == vendorId;
+    }
+
     // 캠페인 좋아요 검증: 본인 uid만 likes에 추가/제거할 수 있고, likeCount는 likes 개수와 같아야 한다.
     function isOwnLikeChange() {
       let before = resource.data.get('likes', []).toSet();
@@ -40,6 +46,14 @@ service cloud.firestore {
 
     // Admin collection (층장/관리자/사생회 등 층장앱·관리앱 가입 유저 - 신원 정보만, role: 'admin' | 'admin_m')
     match /admin/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isOwner(userId) || isAdmin();
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    // Subscribe collection (구독앱 가입 유저 - 제휴 업체 직원 신원 정보, vendorId 예: 'quiznos')
+    match /subscribe/{userId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && request.auth.uid == userId;
       allow update: if isOwner(userId) || isAdmin();
@@ -232,6 +246,17 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isAdmin();
       allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Quiznos Orders collection (학생앱 SWU구독 > 퀴즈노스 주문 - 구독앱(swu_dorm_s)에서 업체가 확인,
+    // 학기 무관 - 주문 시점의 거래 기록이라 학기가 바뀌어도 유지된다)
+    match /quiznos_orders/{orderId} {
+      allow get: if isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || isAdmin() || isVendor('quiznos'));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin() || isVendor('quiznos');
       allow delete: if isAdmin();
     }
 

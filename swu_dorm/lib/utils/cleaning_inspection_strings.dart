@@ -34,6 +34,9 @@ class CleaningInspectionStrings {
   String get statusAdminOnly => _t('신청불가', 'Not available');
   String get statusFull => _t('마감', 'Full');
   String get statusDuplicateBlocked => _t('중복신청불가', 'Already Applied');
+  String get statusRoommateLocked => _t('신청불가', 'Not available');
+  String get roommateScheduleSelectedNote =>
+      _t('룸메이트가 이미 스케줄을 선택했습니다', 'Your roommate has already selected a schedule');
   String get statusApply => _t('신청', 'Apply');
 
   String applyStartLabel(String dateTime) => _t('신청 시작: $dateTime', 'Starts: $dateTime');
@@ -144,6 +147,9 @@ class CleaningInspectionStrings {
   String get roomAlreadyPending => _t('같은 호실의 다른 학생이 이미 점검대기중입니다', 'Another student in your room already has a pending inspection request');
   String get monthlyLimitReached =>
       _t('월검사는 한 달에 한 번만 신청할 수 있습니다', 'You can only apply for the monthly inspection once per month');
+  String get moveOutRoomScheduleLocked => _t(
+      '같은 호실의 룸메이트가 먼저 선택한 스케줄로만 신청할 수 있습니다',
+      'You can only apply for the schedule your roommate already selected');
   String get requestSubmitted => _t('청소점검 신청이 완료되었습니다', 'Your cleaning inspection request has been submitted');
   String get requestSubmitError => _t('신청 중 오류가 발생했습니다. 다시 시도해주세요.', 'An error occurred while submitting the request. Please try again.');
 

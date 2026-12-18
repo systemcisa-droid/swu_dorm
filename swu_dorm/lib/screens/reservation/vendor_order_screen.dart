@@ -192,25 +192,33 @@ class _VendorOrderScreenState extends State<VendorOrderScreen> {
   // 화면 인스턴스가 재생성되거나(뒤로 갔다 다시 들어오는 경우) 조회가 실패하는 경우에도
   // 중복 할인이 나가지 않도록, 실제 주문 직전에 항상 이 조회로 다시 확인한다.
   // 조회가 실패하면 "이미 사용함"으로 간주해 할인을 막는다(안전 실패).
+  // 실패 원인은 디버깅을 위해 호출부에 그대로 던진다(여기서 삼키지 않는다).
   Future<bool> _fetchDiscountUsedToday(String userId) async {
     final now = DateTime.now();
     final startOfDay = DateTime(now.year, now.month, now.day);
-    try {
-      final snapshot = await FirebaseFirestore.instance
-          .collection(_ordersCollection)
-          .where('userId', isEqualTo: userId)
-          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
-          .get();
-      return snapshot.docs.any((doc) => ((doc.data()['discountAmount'] as num?)?.toInt() ?? 0) > 0);
-    } catch (_) {
-      return true;
-    }
+    final snapshot = await FirebaseFirestore.instance
+        .collection(_ordersCollection)
+        .where('userId', isEqualTo: userId)
+        .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+        .get();
+    return snapshot.docs.any((doc) => ((doc.data()['discountAmount'] as num?)?.toInt() ?? 0) > 0);
   }
 
   Future<void> _loadTodayDiscountUsed() async {
     final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
     if (user == null) return;
-    final usedToday = await _fetchDiscountUsedToday(user.uid);
+    bool usedToday;
+    try {
+      usedToday = await _fetchDiscountUsedToday(user.uid);
+    } catch (e) {
+      usedToday = true;
+      // 원인을 화면에서 바로 확인할 수 있도록 보여준다(조용히 숨기면 재현/진단이 불가능해진다).
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('할인 확인 중 오류: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
     if (mounted) setState(() => _discountUsedToday = usedToday);
   }
 
@@ -293,7 +301,14 @@ class _VendorOrderScreenState extends State<VendorOrderScreen> {
     try {
       // 캐시된 _discountUsedToday는 화면이 오래 떠 있거나 다른 주문 이후 갱신이
       // 누락됐을 수 있으므로, 실제 저장 직전에 Firestore에서 다시 확인한다.
-      final usedToday = await _fetchDiscountUsedToday(user.uid);
+      // 이 조회 자체가 실패해도 주문 전체가 실패해서는 안 되므로(안전 실패로
+      // 할인만 막고) 여기서 잡는다.
+      bool usedToday;
+      try {
+        usedToday = await _fetchDiscountUsedToday(user.uid);
+      } catch (_) {
+        usedToday = true;
+      }
       if (usedToday != _discountUsedToday) {
         if (mounted) {
           setState(() => _discountUsedToday = usedToday);

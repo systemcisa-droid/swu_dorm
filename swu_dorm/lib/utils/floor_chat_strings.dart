@@ -23,6 +23,8 @@ class FloorChatStrings {
       'Chat is unavailable between 00:30 and 09:00');
 
   String get inputHint => _t('메시지를 입력하세요...', 'Type a message...');
+  String typingOne(String name) => _t('$name님이 입력 중입니다', '$name is typing');
+  String typingMany(int count) => _t('$count명이 입력 중입니다', '$count people are typing');
   String get messageCopied => _t('메시지가 복사되었습니다', 'Message copied');
 
   /// 메시지 길게 누르기 메뉴

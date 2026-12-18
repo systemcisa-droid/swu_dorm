@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/locale_provider.dart';
 import '../../utils/login_strings.dart';
@@ -18,6 +19,29 @@ class _LoginScreenState extends State<LoginScreen> {
 
   /// 숨겨진 진입점(학교명 문구) 연속 터치 횟수. 10번 터치하면 이메일 로그인 화면으로 이동한다.
   int _hiddenEmailEntryTapCount = 0;
+
+  /// 관리프로그램 설정에서 업로드한 로그인 화면 이미지. null이면 내장 기본 이미지를 쓴다.
+  String? _loginImageUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLoginImage();
+  }
+
+  /// 로그인 전(비인증) 상태에서도 읽을 수 있도록 firestore.rules에
+  /// settings/login_image만 예외로 공개 읽기를 허용해 두었다.
+  Future<void> _loadLoginImage() async {
+    try {
+      final doc = await FirebaseFirestore.instance.collection('settings').doc('login_image').get();
+      final url = doc.data()?['imageUrl'] as String?;
+      if (mounted && url != null && url.isNotEmpty) {
+        setState(() => _loginImageUrl = url);
+      }
+    } catch (_) {
+      // 조회 실패 시 내장 기본 이미지를 그대로 사용한다.
+    }
+  }
 
   void _handleHiddenEmailEntryTap(LoginStrings s) {
     _hiddenEmailEntryTapCount++;
@@ -83,18 +107,14 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: _buildLanguageToggle(context),
                 ),
                 const SizedBox(height: 8),
-                Image.asset(
-                  'assets/images/login.jpg',
-                  width: 700,
-                  height: 300,
-                  errorBuilder: (context, error, stackTrace) {
-                    return Icon(
-                      Icons.school,
-                      size: 80,
-                      color: Theme.of(context).colorScheme.primary,
-                    );
-                  },
-                ),
+                _loginImageUrl != null
+                    ? Image.network(
+                        _loginImageUrl!,
+                        width: 700,
+                        height: 300,
+                        errorBuilder: (context, error, stackTrace) => _buildDefaultLoginImage(context),
+                      )
+                    : _buildDefaultLoginImage(context),
 
                 Text(
                   s.dormNames,
@@ -165,6 +185,21 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
         ),
       ),
+    );
+  }
+
+  Widget _buildDefaultLoginImage(BuildContext context) {
+    return Image.asset(
+      'assets/images/login.jpg',
+      width: 700,
+      height: 300,
+      errorBuilder: (context, error, stackTrace) {
+        return Icon(
+          Icons.school,
+          size: 80,
+          color: Theme.of(context).colorScheme.primary,
+        );
+      },
     );
   }
 

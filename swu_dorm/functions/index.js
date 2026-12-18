@@ -279,18 +279,15 @@ exports.onFloorChatMessage = onDocumentCreated(
     if (body.length > 60) body = `${body.slice(0, 60)}...`;
 
     try {
-      // 경로 파라미터(roomId)는 한글이 깨져 전달되는 경우가 있어
-      // 방 문서에 저장된 roomId 필드를 우선 사용한다.
-      let resolvedRoomId = roomId;
+      // 경로 파라미터(roomId)는 한글이 깨져 전달되는 경우가 있어, 같은 식으로 깨진
+      // 문자열로는 방 문서를 조회해도 찾지 못한다(ID 불일치). snap.ref는 이벤트에 담긴
+      // 실제 문서 경로에서 바로 얻어지므로 깨지지 않은 원본 ID를 그대로 갖고 있다.
+      const roomRef = snap.ref.parent.parent;
+      let resolvedRoomId = roomRef ? roomRef.id : roomId;
       try {
-        const roomDoc = await db
-          .collection("terms")
-          .doc(eventTermId)
-          .collection("floor_chats")
-          .doc(roomId)
-          .get();
+        const roomDoc = roomRef ? await roomRef.get() : null;
         const stored =
-          roomDoc.exists && roomDoc.data() ? roomDoc.data().roomId : null;
+          roomDoc && roomDoc.exists && roomDoc.data() ? roomDoc.data().roomId : null;
         if (typeof stored === "string" && stored.includes("_")) {
           resolvedRoomId = stored;
         }
@@ -420,17 +417,20 @@ exports.onFloorChatMessage = onDocumentCreated(
         .get();
 
       console.log(
-        `roomId=${roomId} 건물=${dormBuilding} 동=${wing} 호실=${roomNumber} ` +
-          `담당구역=${assignedFloor} 학생=${studentsSnap.size} 층장=${captainsSnap.size} ` +
-          `발신자=${senderId}`
+        `roomId=${roomId} resolvedRoomId=${resolvedRoomId} 건물=${dormBuilding} 동=${wing} ` +
+          `호실=${roomNumber} 담당구역=${assignedFloor} 학생=${studentsSnap.docs.length} ` +
+          `층장=${captainsSnap.size} 발신자=${senderId}`
       );
 
-      // 보낸 사람 제외 + 수신 설정 확인
+      // 보낸 사람 제외 + 수신 설정 확인 + 지금 이 방을 보고 있는 사람 제외
+      // (채팅 화면이 열려 있는 동안 본인 신원 문서에 activeChatRoomId를 기록해둔다.
+      //  이미 화면에서 메시지를 보고 있는데 푸시까지 뜨는 것을 막기 위함.)
       const recipients = [...studentsSnap.docs, ...captainsSnap.docs].filter(
         (d) => {
           if (d.id === senderId) return false;
           const data = d.data();
           if (!data) return false;
+          if (data.activeChatRoomId === resolvedRoomId) return false;
           return isEnabled(data, "floor_chat");
         }
       );

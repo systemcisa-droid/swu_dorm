@@ -891,7 +891,8 @@ class _CleaningInspectionScreenState extends State<CleaningInspectionScreen> {
     }
 
 
-    final canDelete = status == 'pending';
+    // 신청 기간(점검 스케줄의 신청 마감)이 지난 후에는 신청을 취소(삭제)할 수 없다.
+    final canDelete = status == 'pending' && !isDeadlinePassed;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

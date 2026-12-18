@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,7 +63,7 @@ class FloorChatScreen extends StatefulWidget {
   State<FloorChatScreen> createState() => _FloorChatScreenState();
 }
 
-class _FloorChatScreenState extends State<FloorChatScreen> {
+class _FloorChatScreenState extends State<FloorChatScreen> with WidgetsBindingObserver {
   final _firestore = FirebaseFirestore.instance;
   final _msgCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
@@ -73,6 +75,11 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
   /// 답장 대상으로 지정된 메시지 (스와이프로 선택)
   final ValueNotifier<Map<String, dynamic>?> _replyTargetNotifier =
       ValueNotifier(null);
+
+  /// 카카오톡처럼, 입력 중일 때만 Firestore에 "입력 중" 상태를 알리고 멈추면 지운다.
+  /// 매 키 입력마다 쓰지 않도록 마지막 기록 시각을 기억해 2초 이상 지났을 때만 갱신한다.
+  Timer? _typingClearTimer;
+  DateTime? _lastTypingWriteAt;
 
   /// 채팅방 참여자 수 (해당 호실 학생 + 담당 층장)
   /// 안 읽은 사람 수 = 참여자 수 - readBy 길이
@@ -88,8 +95,10 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // build 이후 user 정보가 확정되면 읽음 처리 (build에서 호출하면 매 rebuild마다 실행됨)
     WidgetsBinding.instance.addPostFrameCallback((_) => _initRoom());
+    _msgCtrl.addListener(_onMessageTextChanged);
     // 기기 시계가 어긋나 있어도(특히 해외 로밍 폰) 서버 시각 기준으로 이용 제한
     // 시간을 판단하도록 동기화한다. 실패하면 기기 시각으로 계속 판단한다.
     if (!ServerClock.isSynced) {
@@ -106,6 +115,34 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
     if (roomId == null) return;
     _markAllRead(roomId, user.uid);
     _loadMemberCount(user);
+    _setActiveRoom(roomId, user.uid);
+  }
+
+  /// 이 방을 보고 있는 동안은 같은 방 메시지 푸시를 받지 않도록, 보는 중인 방 ID를
+  /// 본인 신원 문서(student/{uid})에 기록한다. 앱이 백그라운드로 가면 지워서(그동안은
+  /// 실제로 보고 있지 않으므로) 푸시가 정상적으로 오게 한다.
+  Future<void> _setActiveRoom(String roomId, String uid) async {
+    try {
+      await _firestore.collection('student').doc(uid).update({'activeChatRoomId': roomId});
+    } catch (_) {}
+  }
+
+  Future<void> _clearActiveRoom(String uid) async {
+    try {
+      await _firestore.collection('student').doc(uid).update({'activeChatRoomId': FieldValue.delete()});
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
+    if (user == null) return;
+    if (state == AppLifecycleState.resumed) {
+      final roomId = buildRoomId(user.dormBuilding, user.building, user.roomNumber);
+      if (roomId != null) _setActiveRoom(roomId, user.uid);
+    } else {
+      _clearActiveRoom(user.uid);
+    }
   }
 
   /// 채팅방 참여자 수를 구한다. (해당 호실 재실 학생 + 담당 층장)
@@ -167,9 +204,58 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
     }
   }
 
+  /// 입력창 텍스트가 바뀔 때마다 호출된다. 입력 중이면 "입력 중" 상태를 기록하고,
+  /// 3초간 추가 입력이 없거나 입력창을 비우면 상태를 지운다.
+  void _onMessageTextChanged() {
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
+    if (user == null) return;
+    final roomId = buildRoomId(user.dormBuilding, user.building, user.roomNumber);
+    if (roomId == null) return;
+
+    _typingClearTimer?.cancel();
+    if (_msgCtrl.text.trim().isEmpty) {
+      _clearTyping(roomId, user.uid);
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastTypingWriteAt == null || now.difference(_lastTypingWriteAt!) > const Duration(seconds: 2)) {
+      _lastTypingWriteAt = now;
+      _setTyping(roomId, user.uid, user.name);
+    }
+    _typingClearTimer = Timer(const Duration(seconds: 3), () => _clearTyping(roomId, user.uid));
+  }
+
+  Future<void> _setTyping(String roomId, String uid, String name) async {
+    try {
+      await TermService.instance.term('floor_chats').doc(roomId).set({
+        'typing': {
+          uid: {'name': name, 'updatedAt': Timestamp.now()},
+        },
+      }, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
+  Future<void> _clearTyping(String roomId, String uid) async {
+    _lastTypingWriteAt = null;
+    try {
+      await TermService.instance.term('floor_chats').doc(roomId).update({
+        'typing.$uid': FieldValue.delete(),
+      });
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ChatUpload.cancelCompression();
+    _typingClearTimer?.cancel();
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
+    if (user != null) {
+      final roomId = buildRoomId(user.dormBuilding, user.building, user.roomNumber);
+      if (roomId != null) _clearTyping(roomId, user.uid);
+      _clearActiveRoom(user.uid);
+    }
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     _sendingNotifier.dispose();
@@ -568,6 +654,7 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
         'roomId': roomId,
       }, SetOptions(merge: true));
 
+      // clear()가 리스너(_onMessageTextChanged)를 동기적으로 깨워 "입력 중" 상태도 함께 지운다.
       _msgCtrl.clear();
       _clearReplyTarget();
     } catch (e) {
@@ -703,6 +790,7 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
                     ),
                   ),
                 Expanded(child: _buildMessageList(roomId, user.uid)),
+                _buildTypingIndicator(roomId, user.uid),
                 _buildInputBar(roomId, user.name, user.roomNumber),
               ],
             ),
@@ -914,6 +1002,51 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
               GestureDetector(
                 onTap: () => _unpinNotice(roomId),
                 child: Icon(Icons.close, size: 16, color: Colors.amber.shade800),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// 카카오톡처럼, 같은 방의 다른 사람이 입력 중이면 하단에 말풍선+이름으로 보여준다.
+  /// "입력 중" 갱신이 실패해도 영구히 떠있지 않도록 5초 넘게 지난 기록은 무시한다.
+  Widget _buildTypingIndicator(String roomId, String myUid) {
+    return StreamBuilder<DocumentSnapshot>(
+      stream: TermService.instance.term('floor_chats').doc(roomId).snapshots(),
+      builder: (context, snap) {
+        final roomData = snap.data?.data() as Map<String, dynamic>?;
+        final typing = (roomData?['typing'] as Map?)?.cast<String, dynamic>() ?? {};
+        final now = DateTime.now();
+        final typingNames = <String>[];
+        for (final entry in typing.entries) {
+          if (entry.key == myUid) continue;
+          final info = entry.value as Map?;
+          final updatedAt = info?['updatedAt'] as Timestamp?;
+          final name = info?['name'] as String? ?? '';
+          if (updatedAt == null || name.isEmpty) continue;
+          if (now.difference(updatedAt.toDate()) <= const Duration(seconds: 5)) {
+            typingNames.add(name);
+          }
+        }
+        if (typingNames.isEmpty) return const SizedBox.shrink();
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const _TypingDotsBubble(),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  typingNames.length == 1
+                      ? _s.typingOne(typingNames.first)
+                      : _s.typingMany(typingNames.length),
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),
@@ -1377,6 +1510,75 @@ class _FloorChatScreenState extends State<FloorChatScreen> {
           ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 받은 메시지 말풍선과 같은 모양 안에서, 점 3개가 순서대로 깜빡이며 "입력 중"을 표시한다.
+class _TypingDotsBubble extends StatefulWidget {
+  const _TypingDotsBubble();
+
+  @override
+  State<_TypingDotsBubble> createState() => _TypingDotsBubbleState();
+}
+
+class _TypingDotsBubbleState extends State<_TypingDotsBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))
+      ..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(16),
+          topRight: Radius.circular(16),
+          bottomLeft: Radius.circular(4),
+          bottomRight: Radius.circular(16),
+        ),
+        border: Border.all(color: Colors.grey.shade200),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 4, offset: const Offset(0, 2)),
+        ],
+      ),
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: List.generate(3, (i) {
+              final phase = (_controller.value + i * 0.2) % 1.0;
+              final opacity = 0.25 + 0.75 * ((math.sin(phase * 2 * math.pi) + 1) / 2);
+              return Padding(
+                padding: EdgeInsets.only(left: i == 0 ? 0 : 4),
+                child: Opacity(
+                  opacity: opacity,
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(color: Colors.grey.shade600, shape: BoxShape.circle),
+                  ),
+                ),
+              );
+            }),
+          );
+        },
       ),
     );
   }

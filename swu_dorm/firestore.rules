@@ -22,6 +22,17 @@ service cloud.firestore {
              get(/databases/$(database)/documents/subscribe/$(request.auth.uid)).data.vendorId == vendorId;
     }
 
+    // subscriptions/{uid} 본인 수정 허용 범위: 아는 매장 필드(quiznos/chubap/pedorosi)를
+    // false로 내리거나 그대로 두는 것만 허용 - true로 올리는 건 업체/관리자만 할 수 있다
+    // (학생앱이 만료된 구독을 스스로 자동 해지할 때 사용)
+    function isSelfDowngradeOnly() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return (!('quiznos' in after) || after.quiznos == false || after.quiznos == before.get('quiznos', null)) &&
+             (!('chubap' in after) || after.chubap == false || after.chubap == before.get('chubap', null)) &&
+             (!('pedorosi' in after) || after.pedorosi == false || after.pedorosi == before.get('pedorosi', null));
+    }
+
     // 캠페인 좋아요 검증: 본인 uid만 likes에 추가/제거할 수 있고, likeCount는 likes 개수와 같아야 한다.
     function isOwnLikeChange() {
       let before = resource.data.get('likes', []).toSet();
@@ -52,11 +63,16 @@ service cloud.firestore {
       allow delete: if isOwner(userId) || isAdmin();
     }
 
-    // Subscribe collection (구독앱 가입 유저 - 제휴 업체 직원 신원 정보, vendorId 예: 'quiznos')
+    // Subscribe collection (구독앱 가입 유저 - 제휴 업체 직원 신원 정보, vendorId 예: 'quiznos').
+    // role: '' = 가입만 하고 승인 대기 중(로그인 불가), 'vender' = 관리자가 Firestore
+    // 콘솔에서 직접 부여해야만 로그인이 허용된다. 가입 시 role은 항상 ''로 생성해야 하고,
+    // 본인이 role 필드를 스스로 바꿔 승인을 우회할 수 없게 막는다(다른 필드 수정은 허용).
     match /subscribe/{userId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.auth.uid == userId;
-      allow update: if isOwner(userId) || isAdmin();
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+                       request.resource.data.get('role', '') == '';
+      allow update: if isAdmin() ||
+                      (isOwner(userId) && request.resource.data.get('role', '') == resource.data.get('role', ''));
       allow delete: if isOwner(userId) || isAdmin();
     }
 
@@ -258,11 +274,166 @@ service cloud.firestore {
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update: if isAdmin() || isVendor('quiznos');
       allow delete: if isAdmin();
+
+      // 주문자 ↔ 매장 채팅 (주문현황/주문내역의 "채팅하기" 버튼)
+      match /messages/{messageId} {
+        allow read: if isSignedIn() &&
+                      (get(/databases/$(database)/documents/quiznos_orders/$(orderId)).data.userId == request.auth.uid ||
+                       isAdmin() || isVendor('quiznos'));
+        allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid &&
+                      (get(/databases/$(database)/documents/quiznos_orders/$(orderId)).data.userId == request.auth.uid ||
+                       isAdmin() || isVendor('quiznos'));
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // Quiznos Menu Categories/Items (구독앱(swu_dorm_s)에서 업체가 카테고리/메뉴(이름,가격)를 관리,
+    // 학생앱 SWU구독 > 퀴즈노스 메뉴 화면에서 읽는다)
+    match /quiznos_menu_categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || isVendor('quiznos');
+
+      match /items/{itemId} {
+        allow read: if isSignedIn();
+        allow write: if isAdmin() || isVendor('quiznos');
+      }
+    }
+
+    // Chubap Orders / Menu Categories/Items (아래 퀴즈노스 규칙과 동일, vendorId = 'chubap')
+    match /chubap_orders/{orderId} {
+      allow get: if isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || isAdmin() || isVendor('chubap'));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin() || isVendor('chubap');
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() &&
+                      (get(/databases/$(database)/documents/chubap_orders/$(orderId)).data.userId == request.auth.uid ||
+                       isAdmin() || isVendor('chubap'));
+        allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid &&
+                      (get(/databases/$(database)/documents/chubap_orders/$(orderId)).data.userId == request.auth.uid ||
+                       isAdmin() || isVendor('chubap'));
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /chubap_menu_categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || isVendor('chubap');
+
+      match /items/{itemId} {
+        allow read: if isSignedIn();
+        allow write: if isAdmin() || isVendor('chubap');
+      }
+    }
+
+    // Pedorosi(팬도로시) Orders / Menu Categories/Items (아래 퀴즈노스 규칙과 동일, vendorId = 'pedorosi')
+    match /pedorosi_orders/{orderId} {
+      allow get: if isSignedIn() &&
+                    (resource.data.userId == request.auth.uid || isAdmin() || isVendor('pedorosi'));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin() || isVendor('pedorosi');
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() &&
+                      (get(/databases/$(database)/documents/pedorosi_orders/$(orderId)).data.userId == request.auth.uid ||
+                       isAdmin() || isVendor('pedorosi'));
+        allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid &&
+                      (get(/databases/$(database)/documents/pedorosi_orders/$(orderId)).data.userId == request.auth.uid ||
+                       isAdmin() || isVendor('pedorosi'));
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /pedorosi_menu_categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || isVendor('pedorosi');
+
+      match /items/{itemId} {
+        allow read: if isSignedIn();
+        allow write: if isAdmin() || isVendor('pedorosi');
+      }
+    }
+
+    // Subscriptions collection (SWU구독 매장별 구독 여부, 문서ID = uid, 필드 = vendorId: boolean.
+    // 구독앱(swu_dorm_s) 구독자관리 화면에서 신청을 승인/거절/해지할 때 이 값을 갱신한다.
+    // 본인은 만료된 구독을 스스로 false로 내리는 것만 가능(학생앱 자동 미구독 로직용))
+    match /subscriptions/{userId} {
+      allow read: if isOwner(userId) || isAdmin() || isVendor('quiznos') || isVendor('chubap') || isVendor('pedorosi');
+      allow create: if isAdmin() || isVendor('quiznos') || isVendor('chubap') || isVendor('pedorosi');
+      allow update: if isAdmin() || isVendor('quiznos') || isVendor('chubap') || isVendor('pedorosi') ||
+                      (isOwner(userId) && isSelfDowngradeOnly());
+      allow delete: if isAdmin();
+    }
+
+    // Quiznos Subscription Requests (학생앱에서 "구독하기"를 누르면 생성되는 대기 신청,
+    // 문서ID = userId - 구독앱(swu_dorm_s) 구독자관리 화면에서 승인/거절/해지 처리.
+    // 본인은 만료(expired) 전환도 가능하되, 실제로 승인 상태였고 만료일이 지났을 때만 허용한다)
+    match /quiznos_subscription_requests/{userId} {
+      allow get: if isSignedIn() &&
+                    (request.auth.uid == userId || isAdmin() || isVendor('quiznos'));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+                       request.resource.data.userId == userId &&
+                       request.resource.data.status == 'pending';
+      allow update: if isAdmin() || isVendor('quiznos') ||
+                       (isSignedIn() && request.auth.uid == userId &&
+                        (request.resource.data.status == 'pending' ||
+                         (request.resource.data.status == 'expired' &&
+                          resource.data.status == 'approved' &&
+                          resource.data.expiresAt <= request.time)));
+      allow delete: if isAdmin();
+    }
+
+    // Chubap Subscription Requests (아래 퀴즈노스 규칙과 동일, vendorId = 'chubap')
+    match /chubap_subscription_requests/{userId} {
+      allow get: if isSignedIn() &&
+                    (request.auth.uid == userId || isAdmin() || isVendor('chubap'));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+                       request.resource.data.userId == userId &&
+                       request.resource.data.status == 'pending';
+      allow update: if isAdmin() || isVendor('chubap') ||
+                       (isSignedIn() && request.auth.uid == userId &&
+                        (request.resource.data.status == 'pending' ||
+                         (request.resource.data.status == 'expired' &&
+                          resource.data.status == 'approved' &&
+                          resource.data.expiresAt <= request.time)));
+      allow delete: if isAdmin();
+    }
+
+    // Pedorosi(팬도로시) Subscription Requests (아래 퀴즈노스 규칙과 동일, vendorId = 'pedorosi')
+    match /pedorosi_subscription_requests/{userId} {
+      allow get: if isSignedIn() &&
+                    (request.auth.uid == userId || isAdmin() || isVendor('pedorosi'));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+                       request.resource.data.userId == userId &&
+                       request.resource.data.status == 'pending';
+      allow update: if isAdmin() || isVendor('pedorosi') ||
+                       (isSignedIn() && request.auth.uid == userId &&
+                        (request.resource.data.status == 'pending' ||
+                         (request.resource.data.status == 'expired' &&
+                          resource.data.status == 'approved' &&
+                          resource.data.expiresAt <= request.time)));
+      allow delete: if isAdmin();
+    }
+
+    // Vendor Store Status collection (구독앱 매장관리 - OPEN/CLOSE, 오픈/마감 시간.
+    // 문서ID = vendorId. 학생앱은 영업 여부/시간 안내용으로 읽기만 한다)
+    match /vendor_store_status/{vendorId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin() || isVendor(vendorId);
     }
 
     // Settings collection (앱 설정 - 배너 이미지, 현재 학기(current_term) 등)
     match /settings/{docId} {
-      allow read: if isSignedIn();
+      // login_image는 로그인(인증) 전 화면에 표시되므로 비로그인 상태에서도 읽을 수 있어야 한다.
+      allow read: if isSignedIn() || docId == 'login_image';
       allow write: if isAdmin();
     }
 

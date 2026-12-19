@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../models/user_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/locale_provider.dart';
+import '../../services/order_chat_unread_service.dart';
 import '../../utils/swu_subscription_strings.dart';
 import 'vendor_order_screen.dart';
 
@@ -53,6 +54,10 @@ class SwuSubscriptionScreen extends StatelessWidget {
             ? null
             : FirebaseFirestore.instance.collection('subscriptions').doc(user.uid).snapshots(),
         builder: (context, subscriptionSnapshot) {
+          if (subscriptionSnapshot.connectionState == ConnectionState.waiting &&
+              !subscriptionSnapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
           final data = subscriptionSnapshot.data?.data() ?? const <String, dynamic>{};
           bool isSubscribed(String vendorId) => data[vendorId] == true;
 
@@ -171,6 +176,9 @@ class _VendorSubscriptionGateState extends State<_VendorSubscriptionGate> {
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance.collection('vendor_store_status').doc(vendorId).snapshots(),
       builder: (context, storeSnapshot) {
+        if (storeSnapshot.connectionState == ConnectionState.waiting && !storeSnapshot.hasData) {
+          return const _VendorCardSkeleton();
+        }
         final storeData = storeSnapshot.data?.data();
         final autoOpenEnabled = storeData?['isOpen'] as bool? ?? false;
         final openTime = storeData?['openTime'] as String? ?? '09:00';
@@ -188,6 +196,11 @@ class _VendorSubscriptionGateState extends State<_VendorSubscriptionGate> {
               ? null
               : FirebaseFirestore.instance.collection('${vendorId}_subscription_requests').doc(user.uid).snapshots(),
           builder: (context, requestSnapshot) {
+            if (user != null &&
+                requestSnapshot.connectionState == ConnectionState.waiting &&
+                !requestSnapshot.hasData) {
+              return const _VendorCardSkeleton();
+            }
             final requestData = requestSnapshot.data?.data();
             final requestStatus = requestData?['status'] as String?;
             final expiresAt = (requestData?['expiresAt'] as Timestamp?)?.toDate();
@@ -208,7 +221,12 @@ class _VendorSubscriptionGateState extends State<_VendorSubscriptionGate> {
               }
             }
 
-            return _VendorCard(
+            return StreamBuilder<int>(
+              stream: user == null
+                  ? const Stream.empty()
+                  : OrderChatUnreadService.watchVendorUnread(user.uid, '${vendorId}_orders'),
+              builder: (context, unreadSnapshot) {
+                return _VendorCard(
               imageUrl: imageUrl,
               imageAsset: imageAsset,
               icon: icon,
@@ -221,6 +239,7 @@ class _VendorSubscriptionGateState extends State<_VendorSubscriptionGate> {
               openTime: openTime,
               closeTime: closeTime,
               monthlyFee: monthlyFee,
+              unreadCount: unreadSnapshot.data ?? 0,
               s: s,
               onTap: () {
                 if (!isStoreOpen) {
@@ -250,6 +269,8 @@ class _VendorSubscriptionGateState extends State<_VendorSubscriptionGate> {
                 maxDailyDiscount: maxDailyDiscount,
                 subscriptionDays: subscriptionDays,
               ),
+                );
+              },
             );
           },
         );
@@ -462,6 +483,7 @@ class _VendorCard extends StatelessWidget {
   final String openTime;
   final String closeTime;
   final int monthlyFee;
+  final int unreadCount;
   final SwuSubscriptionStrings s;
   final VoidCallback onTap;
   final VoidCallback onSubscribeTap;
@@ -479,6 +501,7 @@ class _VendorCard extends StatelessWidget {
     required this.openTime,
     required this.closeTime,
     required this.monthlyFee,
+    this.unreadCount = 0,
     required this.s,
     required this.onTap,
     required this.onSubscribeTap,
@@ -543,28 +566,47 @@ class _VendorCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Expanded(
-                              child: Text(
-                                title,
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
                             _Badge(
                               text: isStoreOpen ? s.storeOpenBadge : s.storeClosedBadge,
                               color: isStoreOpen ? Colors.green : Colors.red,
                             ),
-                            const SizedBox(width: 6),
                             _Badge(
                               text: isSubscribed ? s.subscribedBadge : s.notSubscribedBadge,
                               color: isSubscribed ? Colors.green : Colors.grey,
                             ),
-                            if (isSubscribed && daysLeft != null) ...[
-                              const SizedBox(width: 6),
+                            if (isSubscribed && daysLeft != null)
                               _Badge(text: 'D-$daysLeft', color: Colors.deepOrange),
-                            ],
+                            if (unreadCount > 0)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.chat_bubble, size: 10, color: Colors.white),
+                                    const SizedBox(width: 2),
+                                    Text(
+                                      unreadCount > 99 ? '99+' : '$unreadCount',
+                                      style: const TextStyle(fontSize: 10.5, color: Colors.white, fontWeight: FontWeight.bold),
+                                    ),
+                                  ],
+                                ),
+                              ),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -626,6 +668,30 @@ class _VendorCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 매장 데이터(StreamBuilder)가 아직 도착하지 않은 짧은 순간에 보여줄 자리표시자.
+/// 실제 카드와 높이를 맞춰 데이터가 도착했을 때 레이아웃이 튀지 않게 한다.
+class _VendorCardSkeleton extends StatelessWidget {
+  const _VendorCardSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 116,
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      alignment: Alignment.center,
+      child: SizedBox(
+        width: 20,
+        height: 20,
+        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.grey.shade400),
       ),
     );
   }

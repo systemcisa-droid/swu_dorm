@@ -40,9 +40,11 @@ class SwuSubscriptionStrings {
       case 'placed':
         return _t('주문접수', 'Received');
       case 'preparing':
-        return _t('준비중', 'Preparing');
+        return _t('준비시작', 'Preparing');
+      case 'ready':
+        return _t('메뉴준비완료', 'Ready');
       case 'completed':
-        return _t('완료', 'Completed');
+        return _t('결재완료', 'Payment completed');
       case 'cancelled':
         return _t('취소됨', 'Cancelled');
       default:

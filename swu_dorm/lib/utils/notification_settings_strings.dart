@@ -22,4 +22,7 @@ class NotificationSettingsStrings {
   String get boardComment => _t('게시판 댓글', 'Board Comments');
   String get boardCommentSubtitle =>
       _t('내 게시글에 댓글이 달렸을 때 알림', 'Alerts when someone comments on my post');
+  String get subscriptionChat => _t('구독 메시지', 'Subscription Messages');
+  String get subscriptionChatSubtitle =>
+      _t('SWU구독 매장과의 채팅 메시지 알림', 'Chat message alerts from SWU subscription stores');
 }

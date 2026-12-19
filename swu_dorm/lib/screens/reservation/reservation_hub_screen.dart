@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/locale_provider.dart';
+import '../../services/order_chat_unread_service.dart';
 import '../../utils/reservation_strings.dart';
 import '../../utils/share_room_strings.dart';
 import '../../utils/ladder_strings.dart';
@@ -22,6 +24,7 @@ class ReservationHubScreen extends StatelessWidget {
     final shareS = ShareRoomStrings(isEnglish);
     final ladderS = LadderStrings(isEnglish);
     final subS = SwuSubscriptionStrings(isEnglish);
+    final uid = Provider.of<AuthProvider>(context).currentUser?.uid;
     return Scaffold(
       appBar: AppBar(title: Text(s.hubTitle)),
       body: Padding(
@@ -61,15 +64,22 @@ class ReservationHubScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            _HubCard(
-              icon: Icons.subscriptions_outlined,
-              iconColor: Colors.purple,
-              title: subS.title,
-              subtitle: subS.hubSubtitle,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (context) => const SwuSubscriptionScreen()),
-              ),
+            StreamBuilder<int>(
+              stream: uid == null ? const Stream.empty() : OrderChatUnreadService.watchTotalUnread(uid),
+              builder: (context, snapshot) {
+                final unreadCount = snapshot.data ?? 0;
+                return _HubCard(
+                  icon: Icons.subscriptions_outlined,
+                  iconColor: Colors.purple,
+                  title: subS.title,
+                  subtitle: subS.hubSubtitle,
+                  badgeCount: unreadCount,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (context) => const SwuSubscriptionScreen()),
+                  ),
+                );
+              },
             ),
           ],
         ),
@@ -84,6 +94,7 @@ class _HubCard extends StatelessWidget {
   final String title;
   final String subtitle;
   final VoidCallback onTap;
+  final int badgeCount;
 
   const _HubCard({
     required this.icon,
@@ -91,6 +102,7 @@ class _HubCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
+    this.badgeCount = 0,
   });
 
   @override
@@ -123,7 +135,27 @@ class _HubCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    Row(
+                      children: [
+                        Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        if (badgeCount > 0) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                            constraints: const BoxConstraints(minWidth: 18),
+                            decoration: BoxDecoration(
+                              color: Colors.redAccent,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              badgeCount > 99 ? '99+' : '$badgeCount',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                     const SizedBox(height: 4),
                     Text(subtitle, style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600)),
                   ],

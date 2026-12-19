@@ -22,6 +22,7 @@ class _NotificationSettingsScreenState
   bool _messageNotifications = true;
   bool _adminMessageNotifications = true;
   bool _boardCommentNotifications = true;
+  bool _subscriptionChatNotifications = true;
 
   @override
   void initState() {
@@ -45,6 +46,8 @@ class _NotificationSettingsScreenState
           settings['admin_message_notifications'] ?? true;
       _boardCommentNotifications =
           settings['board_comment_notifications'] ?? true;
+      _subscriptionChatNotifications =
+          settings['subscription_chat_notifications'] ?? true;
     });
   }
 
@@ -60,6 +63,7 @@ class _NotificationSettingsScreenState
       'message_notifications': _messageNotifications,
       'admin_message_notifications': _adminMessageNotifications,
       'board_comment_notifications': _boardCommentNotifications,
+      'subscription_chat_notifications': _subscriptionChatNotifications,
     });
 
     if (mounted) {
@@ -109,12 +113,14 @@ class _NotificationSettingsScreenState
                     _messageNotifications = false;
                     _adminMessageNotifications = false;
                     _boardCommentNotifications = false;
+                    _subscriptionChatNotifications = false;
                   } else {
                     _noticeNotifications = true;
                     _checkInOutNotifications = true;
                     _messageNotifications = true;
                     _adminMessageNotifications = true;
                     _boardCommentNotifications = true;
+                    _subscriptionChatNotifications = true;
                   }
                 });
                 _saveSettings();
@@ -209,6 +215,22 @@ class _NotificationSettingsScreenState
             onChanged: (value) {
               setState(() {
                 _boardCommentNotifications = value;
+              });
+              _saveSettings();
+            },
+          ),
+          const Divider(height: 1, indent: 72),
+
+          _buildNotificationTile(
+            icon: Icons.storefront,
+            iconColor: Colors.pink,
+            title: s.subscriptionChat,
+            subtitle: s.subscriptionChatSubtitle,
+            value: _subscriptionChatNotifications,
+            enabled: _allNotifications,
+            onChanged: (value) {
+              setState(() {
+                _subscriptionChatNotifications = value;
               });
               _saveSettings();
             },

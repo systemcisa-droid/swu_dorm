@@ -29,7 +29,7 @@ class OrderChatScreen extends StatefulWidget {
   State<OrderChatScreen> createState() => _OrderChatScreenState();
 }
 
-class _OrderChatScreenState extends State<OrderChatScreen> {
+class _OrderChatScreenState extends State<OrderChatScreen> with WidgetsBindingObserver {
   final _msgCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _sendingNotifier = ValueNotifier<bool>(false);
@@ -47,7 +47,71 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       .collection('messages');
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
+    if (user != null) _setActiveOrderChat(user.uid);
+  }
+
+  /// 이 주문 채팅을 보고 있는 동안은 매장이 보낸 메시지의 푸시를 받지 않도록,
+  /// 보는 중인 주문 ID를 본인 신원 문서(student/{uid})에 기록한다. 앱이 백그라운드로
+  /// 가면 지워서(그동안은 실제로 보고 있지 않으므로) 푸시가 정상적으로 오게 한다.
+  Future<void> _setActiveOrderChat(String uid) async {
+    try {
+      await FirebaseFirestore.instance.collection('student').doc(uid).update({
+        'activeOrderChatId': widget.orderId,
+        // 화면이 닫힐 때 지우는 쪽(앱 강제종료 등)이 실패해도 서버가 일정 시간 지난
+        // 값은 무시하도록(stale 처리) 마지막으로 "보는 중"을 기록한 시각을 남긴다.
+        'activeOrderChatIdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    _markOrderRead();
+  }
+
+  /// 편의기능 목록의 SWU구독 항목 숫자 배지(안읽은 매장 메시지 수)를 0으로
+  /// 되돌린다. 화면을 여는 시점에 호출한다.
+  Future<void> _markOrderRead() async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('${widget.vendorId}_orders')
+          .doc(widget.orderId)
+          .update({'studentUnreadCount': 0});
+    } catch (e) {
+      // 임시 진단용: 원인 파악 후 제거할 예정.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('안읽음 처리 오류: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _clearActiveOrderChat(String uid) async {
+    try {
+      await FirebaseFirestore.instance.collection('student').doc(uid).update({
+        'activeOrderChatId': FieldValue.delete(),
+        'activeOrderChatIdAt': FieldValue.delete(),
+      });
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
+    if (user == null) return;
+    if (state == AppLifecycleState.resumed) {
+      _setActiveOrderChat(user.uid);
+    } else {
+      _clearActiveOrderChat(user.uid);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    final user = Provider.of<AuthProvider>(context, listen: false).currentUser;
+    if (user != null) _clearActiveOrderChat(user.uid);
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     _sendingNotifier.dispose();

@@ -15,6 +15,7 @@ class NotificationPrefs {
     'check_in_out': 'check_in_out_notifications',
     'message': 'admin_message_notifications',
     'board_comment': 'board_comment_notifications',
+    'order_chat': 'subscription_chat_notifications',
   };
 
   /// 기본 꺼짐인 설정(그 외는 기본 켜짐)

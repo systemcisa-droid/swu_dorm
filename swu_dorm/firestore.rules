@@ -272,7 +272,11 @@ service cloud.firestore {
                     (resource.data.userId == request.auth.uid || isAdmin() || isVendor('quiznos'));
       allow list: if isSignedIn();
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAdmin() || isVendor('quiznos');
+      // 본인은 채팅 안읽은 메시지 수(studentUnreadCount)만 스스로 0으로 되돌릴 수 있다
+      // (채팅 화면 진입 시 읽음 처리용).
+      allow update: if isAdmin() || isVendor('quiznos') ||
+                      (isSignedIn() && resource.data.userId == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentUnreadCount']));
       allow delete: if isAdmin();
 
       // 주문자 ↔ 매장 채팅 (주문현황/주문내역의 "채팅하기" 버튼)
@@ -305,7 +309,9 @@ service cloud.firestore {
                     (resource.data.userId == request.auth.uid || isAdmin() || isVendor('chubap'));
       allow list: if isSignedIn();
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAdmin() || isVendor('chubap');
+      allow update: if isAdmin() || isVendor('chubap') ||
+                      (isSignedIn() && resource.data.userId == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentUnreadCount']));
       allow delete: if isAdmin();
 
       match /messages/{messageId} {
@@ -335,7 +341,9 @@ service cloud.firestore {
                     (resource.data.userId == request.auth.uid || isAdmin() || isVendor('pedorosi'));
       allow list: if isSignedIn();
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAdmin() || isVendor('pedorosi');
+      allow update: if isAdmin() || isVendor('pedorosi') ||
+                      (isSignedIn() && resource.data.userId == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentUnreadCount']));
       allow delete: if isAdmin();
 
       match /messages/{messageId} {

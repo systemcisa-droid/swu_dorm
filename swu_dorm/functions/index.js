@@ -22,6 +22,22 @@ const messaging = admin.messaging();
 // 서울 리전 고정 (지연 시간 감소)
 setGlobalOptions({ region: "asia-northeast3", maxInstances: 10 });
 
+/**
+ * "지금 이 채팅을 보는 중"으로 기록해 둔 시각이 이 시간보다 오래됐으면 더는
+ * 믿지 않는다. 앱이 화면을 떠날 때 activeOrderChatId를 지우는 호출이 실패하면
+ * (기기가 강제종료되거나 네트워크가 끊기는 등) 이 값이 영원히 남아 해당 사용자가
+ * 받아야 할 안읽음 배지/푸시를 계속 건너뛰게 되는 사고를 막기 위한 안전장치다.
+ */
+const ACTIVE_CHAT_TTL_MS = 5 * 60 * 1000;
+
+/** activeOrderChatId가 orderId와 같고, 그 기록이 아직 신선한지(stale 아님) 확인한다. */
+function isActivelyViewing(data, orderId) {
+  if (!data || data.activeOrderChatId !== orderId) return false;
+  const at = data.activeOrderChatIdAt;
+  if (!at || typeof at.toMillis !== "function") return true; // 과거 기록 호환: 시각 없으면 보수적으로 "보는 중"
+  return Date.now() - at.toMillis() < ACTIVE_CHAT_TTL_MS;
+}
+
 /** FCM 토큰은 500개씩 나눠 보내야 한다. */
 const FCM_BATCH = 500;
 
@@ -147,6 +163,7 @@ function isEnabled(userData, type) {
     message: "admin_message_notifications",
     board_comment: "board_comment_notifications",
     floor_chat: "message_notifications", // 층장단톡방
+    order_chat: "subscription_chat_notifications", // SWU구독 매장 채팅
   };
   const key = keyByType[type];
   if (!key) return true;
@@ -455,7 +472,157 @@ exports.onFloorChatMessage = onDocumentCreated(
 );
 
 // ──────────────────────────────────────────────────────────
-// 3) 이메일 가입 전, 동일 이메일의 구글 가입 여부 확인
+// 3) 주문 채팅 메시지 생성 시 상대방 안읽음 수를 갱신하고(배지), 양방향 모두
+//    그 채팅을 지금 보고 있지 않은 상대에게 푸시도 보낸다.
+//    {vendorId}_orders/{orderId}/messages/{messageId}
+//    컬렉션명 자체에 매장 ID가 들어있어({vendorId}_orders), 트리거 경로의
+//    와일드카드는 경로 세그먼트 전체에만 쓸 수 있으므로 매장별로 각각 등록한다.
+// ──────────────────────────────────────────────────────────
+async function handleOrderChatMessage(event, ordersCollection, vendorId) {
+  const snap = event.data;
+  if (!snap) return;
+  const msg = snap.data() || {};
+  const orderId = event.params.orderId;
+  const orderRef = db.collection(ordersCollection).doc(orderId);
+
+  if (msg.senderRole === "vendor") {
+    let body = (msg.text || "").trim();
+    if (!body) return;
+    if (body.length > 60) body = `${body.slice(0, 60)}...`;
+
+    try {
+      const orderDoc = await orderRef.get();
+      if (!orderDoc.exists) return;
+      const userId = (orderDoc.data() || {}).userId;
+      if (!userId) return;
+
+      const studentDoc = await db.collection("student").doc(userId).get();
+      if (!studentDoc.exists) return;
+      const studentData = studentDoc.data() || {};
+
+      console.log(
+        `주문채팅(매장->학생): vendorId=${vendorId} orderId=${orderId} userId=${userId} ` +
+          `activeOrderChatId=${studentData.activeOrderChatId || "없음"}`
+      );
+
+      // 학생이 지금 이 주문의 채팅 화면을 보고 있으면 이미 실시간으로 보고 있는
+      // 것이므로 안읽음 수를 올리지 않고 푸시도 보내지 않는다.
+      if (isActivelyViewing(studentData, orderId)) {
+        console.log("주문채팅(매장->학생): 학생이 화면을 보는 중이라 건너뜀");
+        return;
+      }
+
+      // 편의기능 목록의 SWU구독 항목 숫자 배지에 쓰인다.
+      await orderRef.update({
+        studentUnreadCount: admin.firestore.FieldValue.increment(1),
+      });
+      console.log(`주문채팅(매장->학생): studentUnreadCount 증가 완료 orderId=${orderId}`);
+
+      if (!isEnabled(studentData, "order_chat")) return;
+
+      const targets = collectTokens([studentDoc], "student");
+      const senderName = msg.senderName || "매장";
+      await sendToTokens(targets, `${senderName} · 주문 채팅`, body, {
+        type: "order_chat",
+        vendorOrdersCollection: ordersCollection,
+        orderId,
+      });
+    } catch (e) {
+      console.error("주문 채팅 알림 발송 오류:", e);
+    }
+    return;
+  }
+
+  // 학생 -> 매장: 주문현황 화면의 "주문자와 채팅하기" 버튼 숫자 배지를 갱신하고,
+  // 지금 이 채팅을 보고 있지 않은 직원에게는 푸시도 보낸다.
+  try {
+    const staffSnap = await db.collection("subscribe").where("vendorId", "==", vendorId).get();
+    const notViewingDocs = staffSnap.docs.filter((d) => !isActivelyViewing(d.data(), orderId));
+    console.log(
+      `주문채팅(학생->매장): vendorId=${vendorId} orderId=${orderId} ` +
+        `직원수=${staffSnap.size} 안보는중인직원=${notViewingDocs.length}`
+    );
+    if (!notViewingDocs.length) return;
+
+    await orderRef.update({ vendorUnreadCount: admin.firestore.FieldValue.increment(1) });
+    console.log(`주문채팅(학생->매장): vendorUnreadCount 증가 완료 orderId=${orderId}`);
+
+    let body = (msg.text || "").trim();
+    if (!body) return;
+    if (body.length > 60) body = `${body.slice(0, 60)}...`;
+
+    const orderDoc = await orderRef.get();
+    const studentName = (orderDoc.data() || {}).userName || "학생";
+    const targets = collectTokens(notViewingDocs, "subscribe");
+    await sendToTokens(targets, `${studentName} · 주문 채팅`, body, {
+      type: "order_chat",
+      vendorOrdersCollection: ordersCollection,
+      orderId,
+    });
+  } catch (e) {
+    console.error("매장 채팅 알림 발송 오류:", e);
+  }
+}
+
+exports.onQuiznosOrderMessage = onDocumentCreated(
+  "quiznos_orders/{orderId}/messages/{messageId}",
+  (event) => handleOrderChatMessage(event, "quiznos_orders", "quiznos")
+);
+exports.onChubapOrderMessage = onDocumentCreated(
+  "chubap_orders/{orderId}/messages/{messageId}",
+  (event) => handleOrderChatMessage(event, "chubap_orders", "chubap")
+);
+exports.onPedorosiOrderMessage = onDocumentCreated(
+  "pedorosi_orders/{orderId}/messages/{messageId}",
+  (event) => handleOrderChatMessage(event, "pedorosi_orders", "pedorosi")
+);
+
+/** "10000" -> "10,000" */
+function formatWon(amount) {
+  return String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+// ──────────────────────────────────────────────────────────
+// 4) 새 주문 생성 시 매장(구독앱) 직원들에게 푸시 발송
+//    {vendorId}_orders/{orderId} (채팅 메시지가 아니라 주문 자체의 생성 이벤트)
+// ──────────────────────────────────────────────────────────
+async function handleNewOrder(event, vendorId) {
+  const snap = event.data;
+  if (!snap) return;
+  const order = snap.data() || {};
+  const userName = order.userName || "학생";
+  const roomNumber = order.roomNumber || "";
+  const totalAmount = order.totalAmount || 0;
+
+  try {
+    const staffSnap = await db.collection("subscribe").where("vendorId", "==", vendorId).get();
+    const targets = collectTokens(staffSnap.docs, "subscribe");
+    await sendToTokens(
+      targets,
+      "새 주문이 접수되었습니다",
+      `${userName} · ${roomNumber}호 - ${formatWon(totalAmount)}원`,
+      { type: "new_order", vendorId, orderId: event.params.orderId }
+    );
+  } catch (e) {
+    console.error("신규 주문 알림 발송 오류:", e);
+  }
+}
+
+exports.onQuiznosNewOrder = onDocumentCreated(
+  "quiznos_orders/{orderId}",
+  (event) => handleNewOrder(event, "quiznos")
+);
+exports.onChubapNewOrder = onDocumentCreated(
+  "chubap_orders/{orderId}",
+  (event) => handleNewOrder(event, "chubap")
+);
+exports.onPedorosiNewOrder = onDocumentCreated(
+  "pedorosi_orders/{orderId}",
+  (event) => handleNewOrder(event, "pedorosi")
+);
+
+// ──────────────────────────────────────────────────────────
+// 5) 이메일 가입 전, 동일 이메일의 구글 가입 여부 확인
 //
 // 클라이언트 SDK의 fetchSignInMethodsForEmail은 Firebase 프로젝트의
 // "이메일 열거 보호"가 켜져 있으면 항상 빈 배열을 반환해 신뢰할 수 없다.

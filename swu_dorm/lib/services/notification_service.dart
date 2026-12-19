@@ -5,6 +5,8 @@ import 'package:fluttertoast/fluttertoast.dart';
 import 'package:flutter/material.dart';
 import 'package:vibration/vibration.dart';
 import 'dart:typed_data';
+import '../utils/navigation_service.dart';
+import '../screens/reservation/swu_subscription_screen.dart';
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -93,6 +95,12 @@ class NotificationService {
       print('백그라운드 메시지 클릭: ${message.notification?.title}');
       _handleNotificationClick(message);
     });
+
+    // 앱이 완전히 종료된 상태에서 알림을 눌러 실행된 경우
+    final initialMessage = await _messaging.getInitialMessage();
+    if (initialMessage != null) {
+      _handleNotificationClick(initialMessage);
+    }
   }
 
   // Firestore에 FCM 토큰 저장
@@ -165,9 +173,16 @@ class NotificationService {
 
   // 알림 클릭 처리
   void _handleNotificationClick(RemoteMessage message) {
-    // TODO: 알림 타입에 따라 적절한 화면으로 이동
     final String? type = message.data['type'];
     print('알림 타입: $type');
+
+    if (type == 'order_chat') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        navigatorKey.currentState?.push(
+          MaterialPageRoute(builder: (_) => const SwuSubscriptionScreen()),
+        );
+      });
+    }
   }
 
   // FCM 토큰 가져오기

@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import '../../providers/locale_provider.dart';
 import '../../providers/auth_provider.dart';
+import '../../services/order_chat_unread_service.dart';
 import '../../utils/swu_subscription_strings.dart';
 import 'order_chat_screen.dart';
 
@@ -382,6 +383,7 @@ class _VendorOrderScreenState extends State<VendorOrderScreen> {
   @override
   Widget build(BuildContext context) {
     final s = SwuSubscriptionStrings(Provider.of<LocaleProvider>(context).isEnglish);
+    final uid = Provider.of<AuthProvider>(context, listen: false).currentUser?.uid;
 
     if (!_categoriesLoaded) {
       return Scaffold(
@@ -436,10 +438,16 @@ class _VendorOrderScreenState extends State<VendorOrderScreen> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: _TabSegment(
-                    label: s.tabOrderHistory,
-                    selected: _selectedTab == 1,
-                    onTap: () => setState(() => _selectedTab = 1),
+                  child: StreamBuilder<int>(
+                    stream: uid == null
+                        ? const Stream.empty()
+                        : OrderChatUnreadService.watchVendorUnread(uid, _ordersCollection),
+                    builder: (context, unreadSnapshot) => _TabSegment(
+                      label: s.tabOrderHistory,
+                      selected: _selectedTab == 1,
+                      badgeCount: unreadSnapshot.data ?? 0,
+                      onTap: () => setState(() => _selectedTab = 1),
+                    ),
                   ),
                 ),
               ],
@@ -784,8 +792,14 @@ class _TabSegment extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final int badgeCount;
 
-  const _TabSegment({required this.label, required this.selected, required this.onTap});
+  const _TabSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.badgeCount = 0,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -804,14 +818,35 @@ class _TabSegment extends StatelessWidget {
               ),
             ),
           ),
-          child: Text(
-            label,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              color: selected ? Colors.deepOrange : Colors.grey.shade500,
-            ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: selected ? Colors.deepOrange : Colors.grey.shade500,
+                ),
+              ),
+              if (badgeCount > 0) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  constraints: const BoxConstraints(minWidth: 18),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    badgeCount > 99 ? '99+' : '$badgeCount',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),
@@ -846,6 +881,8 @@ class _OrderHistoryCard extends StatelessWidget {
         return Colors.orange;
       case 'preparing':
         return Colors.blue;
+      case 'ready':
+        return Colors.purple;
       case 'completed':
         return Colors.green;
       default:
@@ -865,6 +902,7 @@ class _OrderHistoryCard extends StatelessWidget {
     final prepareImmediately = data['prepareImmediately'] as bool? ?? false;
     final createdAt = (data['createdAt'] as Timestamp?)?.toDate();
     final statusColor = _statusColor(status);
+    final unreadCount = (data['studentUnreadCount'] as num?)?.toInt() ?? 0;
 
     // 이 주문엔 할인이 없는데, 같은 날 다른 주문엔 할인이 있었다면 "1일 1회" 제한 때문임을 안내한다.
     final dayKey = createdAt == null ? null : '${createdAt.year}-${createdAt.month}-${createdAt.day}';
@@ -974,7 +1012,7 @@ class _OrderHistoryCard extends StatelessWidget {
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
-            child: OutlinedButton.icon(
+            child: OutlinedButton(
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) => OrderChatScreen(
@@ -985,8 +1023,30 @@ class _OrderHistoryCard extends StatelessWidget {
                 ),
               ),
               style: OutlinedButton.styleFrom(foregroundColor: Colors.deepOrange),
-              icon: const Icon(Icons.chat_bubble_outline, size: 16),
-              label: Text(s.chatWithStoreButton, style: const TextStyle(fontSize: 13)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.chat_bubble_outline, size: 16),
+                  const SizedBox(width: 6),
+                  Text(s.chatWithStoreButton, style: const TextStyle(fontSize: 13)),
+                  if (unreadCount > 0) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      constraints: const BoxConstraints(minWidth: 18),
+                      decoration: BoxDecoration(
+                        color: Colors.redAccent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        unreadCount > 99 ? '99+' : '$unreadCount',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ],

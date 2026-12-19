@@ -123,13 +123,21 @@ class _FloorChatScreenState extends State<FloorChatScreen> with WidgetsBindingOb
   /// 실제로 보고 있지 않으므로) 푸시가 정상적으로 오게 한다.
   Future<void> _setActiveRoom(String roomId, String uid) async {
     try {
-      await _firestore.collection('student').doc(uid).update({'activeChatRoomId': roomId});
+      await _firestore.collection('student').doc(uid).update({
+        'activeChatRoomId': roomId,
+        // 화면이 닫힐 때 지우는 쪽(앱 강제종료 등)이 실패해도 서버가 일정 시간 지난
+        // 값은 무시하도록(stale 처리) 마지막으로 "보는 중"을 기록한 시각을 남긴다.
+        'activeChatRoomIdAt': FieldValue.serverTimestamp(),
+      });
     } catch (_) {}
   }
 
   Future<void> _clearActiveRoom(String uid) async {
     try {
-      await _firestore.collection('student').doc(uid).update({'activeChatRoomId': FieldValue.delete()});
+      await _firestore.collection('student').doc(uid).update({
+        'activeChatRoomId': FieldValue.delete(),
+        'activeChatRoomIdAt': FieldValue.delete(),
+      });
     } catch (_) {}
   }
 

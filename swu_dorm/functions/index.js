@@ -30,12 +30,22 @@ setGlobalOptions({ region: "asia-northeast3", maxInstances: 10 });
  */
 const ACTIVE_CHAT_TTL_MS = 5 * 60 * 1000;
 
-/** activeOrderChatId가 orderId와 같고, 그 기록이 아직 신선한지(stale 아님) 확인한다. */
-function isActivelyViewing(data, orderId) {
-  if (!data || data.activeOrderChatId !== orderId) return false;
-  const at = data.activeOrderChatIdAt;
+/** idField가 expectedId와 같고, atField에 적힌 기록 시각이 아직 신선한지(stale 아님) 확인한다. */
+function isActiveField(data, idField, atField, expectedId) {
+  if (!data || data[idField] !== expectedId) return false;
+  const at = data[atField];
   if (!at || typeof at.toMillis !== "function") return true; // 과거 기록 호환: 시각 없으면 보수적으로 "보는 중"
   return Date.now() - at.toMillis() < ACTIVE_CHAT_TTL_MS;
+}
+
+/** activeOrderChatId가 orderId와 같고, 그 기록이 아직 신선한지(stale 아님) 확인한다. */
+function isActivelyViewing(data, orderId) {
+  return isActiveField(data, "activeOrderChatId", "activeOrderChatIdAt", orderId);
+}
+
+/** activeChatRoomId가 roomId와 같고, 그 기록이 아직 신선한지(stale 아님) 확인한다. */
+function isViewingRoom(data, roomId) {
+  return isActiveField(data, "activeChatRoomId", "activeChatRoomIdAt", roomId);
 }
 
 /** FCM 토큰은 500개씩 나눠 보내야 한다. */
@@ -447,7 +457,7 @@ exports.onFloorChatMessage = onDocumentCreated(
           if (d.id === senderId) return false;
           const data = d.data();
           if (!data) return false;
-          if (data.activeChatRoomId === resolvedRoomId) return false;
+          if (isViewingRoom(data, resolvedRoomId)) return false;
           return isEnabled(data, "floor_chat");
         }
       );

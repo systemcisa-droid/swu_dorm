@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +9,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../services/auth_service.dart';
+import '../../services/server_clock.dart';
 import 'chat_media.dart';
 import 'chat_upload.dart';
 import 'package:swu_dormi_admin/services/term_service.dart';
@@ -408,7 +411,7 @@ class _RoomChatScreen extends StatefulWidget {
   State<_RoomChatScreen> createState() => _RoomChatScreenState();
 }
 
-class _RoomChatScreenState extends State<_RoomChatScreen> {
+class _RoomChatScreenState extends State<_RoomChatScreen> with WidgetsBindingObserver {
   final _firestore = FirebaseFirestore.instance;
   final _msgCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
@@ -431,12 +434,101 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
   /// 채팅방에 있는 학생 이름 목록 (상단에 표시)
   List<String> _memberNames = [];
 
+  /// 카카오톡처럼, 입력 중일 때만 Firestore에 "입력 중" 상태를 알리고 멈추면 지운다.
+  /// 매 키 입력마다 쓰지 않도록 마지막 기록 시각을 기억해 2초 이상 지났을 때만 갱신한다.
+  Timer? _typingClearTimer;
+  DateTime? _lastTypingWriteAt;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _markAllRead();
     _loadMemberCount();
     _loadBlockedUsers();
+    final captainUid = FirebaseAuth.instance.currentUser?.uid;
+    if (captainUid != null) _setActiveRoom(captainUid);
+    _msgCtrl.addListener(_onMessageTextChanged);
+    // 기기 시계가 어긋나 있어도(해외 로밍 등) 서버 시각 기준으로 이용 제한 시간을
+    // 판단하도록 동기화한다. 실패하면 기기 시각으로 계속 판단한다.
+    if (!ServerClock.isSynced) {
+      ServerClock.sync().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  /// 입력창 텍스트가 바뀔 때마다 호출된다. 입력 중이면 "입력 중" 상태를 기록하고,
+  /// 3초간 추가 입력이 없거나 입력창을 비우면 상태를 지운다.
+  void _onMessageTextChanged() {
+    final captainUid = FirebaseAuth.instance.currentUser?.uid;
+    if (captainUid == null) return;
+
+    _typingClearTimer?.cancel();
+    if (_msgCtrl.text.trim().isEmpty) {
+      _clearTyping(captainUid);
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastTypingWriteAt == null || now.difference(_lastTypingWriteAt!) > const Duration(seconds: 2)) {
+      _lastTypingWriteAt = now;
+      _setTyping(captainUid, '층장(${widget.assignedFloor})');
+    }
+    _typingClearTimer = Timer(const Duration(seconds: 3), () => _clearTyping(captainUid));
+  }
+
+  Future<void> _setTyping(String uid, String name) async {
+    try {
+      await TermService.instance.term('floor_chats').doc(widget.roomId).set({
+        'typing': {
+          uid: {'name': name, 'updatedAt': Timestamp.now()},
+        },
+      }, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
+  Future<void> _clearTyping(String uid) async {
+    _lastTypingWriteAt = null;
+    try {
+      await TermService.instance.term('floor_chats').doc(widget.roomId).update({
+        'typing.$uid': FieldValue.delete(),
+      });
+    } catch (_) {}
+  }
+
+  /// 이 방을 보고 있는 동안은 같은 방 메시지 푸시를 받지 않도록, 보는 중인 방 ID를
+  /// 본인 신원 문서(admin/{uid})에 기록한다. 앱이 백그라운드로 가면 지워서(그동안은
+  /// 실제로 보고 있지 않으므로) 푸시가 정상적으로 오게 한다.
+  Future<void> _setActiveRoom(String uid) async {
+    try {
+      await _firestore.collection('admin').doc(uid).update({
+        'activeChatRoomId': widget.roomId,
+        // 화면이 닫힐 때 지우는 쪽(앱 강제종료 등)이 실패해도 서버가 일정 시간 지난
+        // 값은 무시하도록(stale 처리) 마지막으로 "보는 중"을 기록한 시각을 남긴다.
+        'activeChatRoomIdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _clearActiveRoom(String uid) async {
+    try {
+      await _firestore.collection('admin').doc(uid).update({
+        'activeChatRoomId': FieldValue.delete(),
+        'activeChatRoomIdAt': FieldValue.delete(),
+      });
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final captainUid = FirebaseAuth.instance.currentUser?.uid;
+    if (captainUid == null) return;
+    if (state == AppLifecycleState.resumed) {
+      _setActiveRoom(captainUid);
+    } else {
+      _clearActiveRoom(captainUid);
+    }
   }
 
   /// 채팅방 참여자 수를 구한다. (학생앱과 동일한 규칙)
@@ -1043,7 +1135,14 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ChatUpload.cancelCompression();
+    _typingClearTimer?.cancel();
+    final captainUid = FirebaseAuth.instance.currentUser?.uid;
+    if (captainUid != null) {
+      _clearTyping(captainUid);
+      _clearActiveRoom(captainUid);
+    }
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     _sendingNotifier.dispose();
@@ -1091,14 +1190,20 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
     }
   }
 
-  // 00:30 ~ 09:00 사용 불가
-  // ⚠️ 임시 해제 (사용자 요청) — 몇 시간 후 아래 원본 로직으로 복귀할 것.
-  bool _isRestrictedTime() {
-    return false;
-    // final now = TimeOfDay.now();
-    // final minutes = now.hour * 60 + now.minute;
-    // return minutes >= 30 && minutes < 9 * 60; // 00:30(30) ~ 09:00(540)
+  // 00:30 ~ 09:00, 그리고 토·일요일은 종일 사용 불가.
+  // 기기 로컬 시각 대신 서버 시각을 기준으로 삼는다(학생앱 floor_chat_screen.dart와 동일).
+  bool _isWeekendRestricted() {
+    final weekday = ServerClock.now().toSeoul().weekday;
+    return weekday == DateTime.saturday || weekday == DateTime.sunday;
   }
+
+  bool _isNightTimeRestricted() {
+    final now = ServerClock.now().toSeoul();
+    final minutes = now.hour * 60 + now.minute;
+    return minutes >= 30 && minutes < 9 * 60; // 00:30(30) ~ 09:00(540)
+  }
+
+  bool _isRestrictedTime() => _isWeekendRestricted() || _isNightTimeRestricted();
 
   /// 첨부(사진/영상) 선택 → 압축 → 업로드 → 메시지 전송
   Future<void> _sendMedia({
@@ -1284,7 +1389,7 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
                 Icon(Icons.access_time, size: 13, color: Colors.cyan.shade600),
                 const SizedBox(width: 4),
                 Text(
-                  '이용시간 09:00 ~ 00:30',
+                  '이용시간 평일 09:00 ~ 00:30 (주말 이용불가)',
                   style: TextStyle(fontSize: 11, color: Colors.cyan.shade700),
                 ),
               ],
@@ -1316,6 +1421,7 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
               ),
             ),
           Expanded(child: _buildMessageList(myUid)),
+          _buildTypingIndicator(myUid),
           _buildInputBar(),
         ],
       ),
@@ -1501,6 +1607,53 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
           Expanded(child: Divider(color: Colors.grey.shade300)),
         ],
       ),
+    );
+  }
+
+  /// 카카오톡처럼, 같은 방의 다른 사람이 입력 중이면 하단에 말풍선+이름으로 보여준다.
+  /// "입력 중" 갱신이 실패해도 영구히 떠있지 않도록 5초 넘게 지난 기록은 무시한다.
+  Widget _buildTypingIndicator(String myUid) {
+    return StreamBuilder<DocumentSnapshot>(
+      stream: TermService.instance.term('floor_chats').doc(widget.roomId).snapshots(),
+      builder: (context, snap) {
+        final roomData = snap.data?.data() as Map<String, dynamic>?;
+        final typing = (roomData?['typing'] as Map?)?.cast<String, dynamic>() ?? {};
+        final now = DateTime.now();
+        final typingNames = <String>[];
+        for (final entry in typing.entries) {
+          if (entry.key == myUid) continue;
+          final info = entry.value as Map?;
+          final updatedAt = info?['updatedAt'] as Timestamp?;
+          final name = info?['name'] as String? ?? '';
+          if (updatedAt == null || name.isEmpty) continue;
+          if (now.difference(updatedAt.toDate()) <= const Duration(seconds: 5)) {
+            typingNames.add(name);
+          }
+        }
+        if (typingNames.isEmpty) return const SizedBox.shrink();
+
+        final label = typingNames.length == 1
+            ? '${typingNames.first}님이 입력 중입니다'
+            : '${typingNames.length}명이 입력 중입니다';
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const _TypingDotsBubble(),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1751,6 +1904,7 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
 
   Widget _buildInputBar() {
     if (_isRestrictedTime()) {
+      final isWeekend = _isWeekendRestricted();
       return SafeArea(
         top: false,
         child: Container(
@@ -1763,10 +1917,16 @@ class _RoomChatScreenState extends State<_RoomChatScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.bedtime_outlined, size: 16, color: Colors.grey.shade500),
+              Icon(
+                isWeekend ? Icons.weekend_outlined : Icons.bedtime_outlined,
+                size: 16,
+                color: Colors.grey.shade500,
+              ),
               const SizedBox(width: 6),
               Text(
-                '00:30 ~ 09:00 사이에는 채팅을 이용할 수 없습니다',
+                isWeekend
+                    ? '주말(토·일요일)에는 채팅을 이용할 수 없습니다'
+                    : '00:30 ~ 09:00 사이에는 채팅을 이용할 수 없습니다',
                 style: TextStyle(fontSize: 13, color: Colors.grey.shade500),
               ),
             ],
@@ -2035,6 +2195,75 @@ class _SwipeToReplyState extends State<_SwipeToReply>
             child: widget.child,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 받은 메시지 말풍선과 같은 모양 안에서, 점 3개가 순서대로 깜빡이며 "입력 중"을 표시한다.
+class _TypingDotsBubble extends StatefulWidget {
+  const _TypingDotsBubble();
+
+  @override
+  State<_TypingDotsBubble> createState() => _TypingDotsBubbleState();
+}
+
+class _TypingDotsBubbleState extends State<_TypingDotsBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))
+      ..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(16),
+          topRight: Radius.circular(16),
+          bottomLeft: Radius.circular(4),
+          bottomRight: Radius.circular(16),
+        ),
+        border: Border.all(color: Colors.grey.shade200),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 4, offset: const Offset(0, 2)),
+        ],
+      ),
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: List.generate(3, (i) {
+              final phase = (_controller.value + i * 0.2) % 1.0;
+              final opacity = 0.25 + 0.75 * ((math.sin(phase * 2 * math.pi) + 1) / 2);
+              return Padding(
+                padding: EdgeInsets.only(left: i == 0 ? 0 : 4),
+                child: Opacity(
+                  opacity: opacity,
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(color: Colors.grey.shade600, shape: BoxShape.circle),
+                  ),
+                ),
+              );
+            }),
+          );
+        },
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/fcm_service.dart';
 
 class NotificationSettingsScreen extends StatefulWidget {
   const NotificationSettingsScreen({super.key});
@@ -80,6 +81,7 @@ class _NotificationSettingsScreenState
                 onChanged: (value) {
                   setState(() => _chatVibration = value);
                   _saveSetting('chat_vibration', value);
+                  FcmService().applyVibrationSetting(value);
                 },
               ),
             ),

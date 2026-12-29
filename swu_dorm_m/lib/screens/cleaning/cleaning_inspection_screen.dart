@@ -785,7 +785,7 @@ class _CleaningInspectionContentState
                                   onSelected: (value) {
                                     if (value == 'edit') {
                                       _showEditTimeDialog(
-                                          doc.id, date, startTime, endTime, applyStart, deadline);
+                                          doc.id, date, startTime, endTime, applyStart, deadline, maxCapacity);
                                     } else if (value == 'delete') {
                                       _deleteSchedule(doc.id);
                                     }
@@ -1845,10 +1845,12 @@ class _CleaningInspectionContentState
       String currentStart,
       String currentEnd,
       DateTime? currentApplyStart,
-      DateTime? currentDeadline) async {
+      DateTime? currentDeadline,
+      int currentMaxCapacity) async {
     DateTime selectedDate = currentDate ?? DateTime.now();
     final startCtrl = TextEditingController(text: currentStart);
     final endCtrl = TextEditingController(text: currentEnd);
+    final capacityCtrl = TextEditingController(text: currentMaxCapacity.toString());
     DateTime applyStartDate = currentApplyStart ?? DateTime.now();
     final applyStartTimeCtrl = TextEditingController(
         text: currentApplyStart != null ? DateFormat('HH:mm').format(currentApplyStart) : '00:00');
@@ -1910,6 +1912,15 @@ class _CleaningInspectionContentState
                 decoration: const InputDecoration(
                   labelText: '종료 시간',
                   hintText: '예: 12:00',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: capacityCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '최대 검사 가능 호실',
+                  suffixText: '호실',
                 ),
               ),
               const SizedBox(height: 20),
@@ -2047,6 +2058,7 @@ class _CleaningInspectionContentState
         'date': Timestamp.fromDate(selectedDate),
         'startTime': startCtrl.text.trim(),
         'endTime': endCtrl.text.trim(),
+        'maxCapacity': int.tryParse(capacityCtrl.text.trim()) ?? currentMaxCapacity,
         'applicationStart': Timestamp.fromDate(applyStart),
         'applicationDeadline': Timestamp.fromDate(deadline),
       });

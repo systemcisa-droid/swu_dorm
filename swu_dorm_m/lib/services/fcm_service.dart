@@ -4,6 +4,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 // 앱이 완전히 종료된 상태에서 수신된 백그라운드 메시지 처리 (top-level 함수 필수)
 @pragma('vm:entry-point')
@@ -49,19 +50,10 @@ class FcmService {
     const initSettings = InitializationSettings(android: androidSettings);
     await _localNotifications.initialize(initSettings);
 
-    // Android 알림 채널 생성
+    // Android 알림 채널 생성 (설정 화면의 "새 메시지 진동" 값을 반영)
     if (Platform.isAndroid) {
-      const channel = AndroidNotificationChannel(
-        _channelId,
-        _channelName,
-        description: '층장단톡방 새 메시지 알림',
-        importance: Importance.high,
-        playSound: true,
-        enableVibration: true,
-      );
-      await _localNotifications
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-          ?.createNotificationChannel(channel);
+      final prefs = await SharedPreferences.getInstance();
+      await _createChannel(prefs.getBool('chat_vibration') ?? true);
     }
 
     // 포그라운드에서도 알림 배너 표시
@@ -70,6 +62,31 @@ class FcmService {
       badge: true,
       sound: true,
     );
+  }
+
+  Future<void> _createChannel(bool vibrationEnabled) async {
+    final channel = AndroidNotificationChannel(
+      _channelId,
+      _channelName,
+      description: '층장단톡방 새 메시지 알림',
+      importance: Importance.high,
+      playSound: true,
+      enableVibration: vibrationEnabled,
+    );
+    await _localNotifications
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(channel);
+  }
+
+  /// 알림 설정 화면에서 진동 토글을 바꿀 때 호출한다.
+  /// Android 알림 채널은 생성 후에는 진동 설정을 변경할 수 없어서
+  /// (OS 제약) 채널을 삭제 후 다시 만드는 방식으로만 반영할 수 있다.
+  Future<void> applyVibrationSetting(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    await _localNotifications
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.deleteNotificationChannel(_channelId);
+    await _createChannel(enabled);
   }
 
   void _handleForegroundMessage(RemoteMessage message) {
